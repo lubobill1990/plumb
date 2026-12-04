@@ -259,6 +259,7 @@ class Tab {
       if (t !== viewport && t.scrollLeft) t.scrollLeft = 0;
       if (t !== viewport && t.scrollTop) t.scrollTop = 0;
     }, true);
+    this.keepTextareaEmpty();
     const view = this.host.querySelector<HTMLElement>(".composition-view");
     if (!view) return;
     new MutationObserver(() => {
@@ -267,6 +268,36 @@ class Tab {
       const left = parseFloat(view.style.left) || 0;
       if (left > max) view.style.left = `${Math.max(0, max)}px`;
     }).observe(view, { attributes: true, attributeFilter: ["style", "class"], childList: true, characterData: true, subtree: true });
+  }
+
+  /**
+   * xterm's hidden textarea keeps every IME-committed character until Enter / Ctrl+C
+   * clears it (Shift+Enter doesn't). Its CompositionHelper sends textarea *slices*:
+   * `newValue.replace(oldValue, "")` when the IME rewrote earlier text, the whole value
+   * when the length didn't change, `substring(start, staleEnd)` (swapped args) when a
+   * composition ends before its end position was recorded. Each one re-sends everything
+   * typed so far — "typed two characters, a whole paragraph appeared". Emptying the
+   * textarea once input settles bounds any such slice to the latest composition.
+   *
+   * Our listeners are added after xterm's (term.open), so our setTimeout(0) runs after
+   * the ones CompositionHelper queues for the same event — the commit has been read by
+   * then. Never clear while composing or while another event's timers are pending.
+   */
+  private keepTextareaEmpty() {
+    const ta = this.term.textarea;
+    if (!ta) return;
+    let composing = false;
+    let pending = 0;
+    const settle = () => {
+      pending++;
+      setTimeout(() => {
+        if (--pending === 0 && !composing && ta.value) ta.value = "";
+      }, 0);
+    };
+    ta.addEventListener("compositionstart", () => { composing = true; });
+    ta.addEventListener("compositionend", () => { composing = false; settle(); });
+    ta.addEventListener("keydown", settle);
+    ta.addEventListener("input", settle);
   }
 
   /** Whole buffer (scrollback + screen) as plain text. */
@@ -416,6 +447,12 @@ ${this.cwd}` : this.title;
       e.preventDefault();
       return false;
     }
+    // A plain printable key: send it from keypress, not keydown. With Microsoft Pinyin in
+    // WebView2 the key that *starts* a composition sometimes arrives as a normal keydown
+    // (key "x", keyCode 88 instead of 229). xterm sends it on keydown, then the IME
+    // composes it too: "现在x需要w我". A key the IME consumes never gets a keypress, so
+    // deferring drops exactly the leaked letter. (xterm already defers A-Z this way.)
+    if (down && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey && !e.isComposing) return false;
     if (ctrl && e.shiftKey) {
       const actions: Record<string, () => void> = {
         r: () => this.repaint(),
