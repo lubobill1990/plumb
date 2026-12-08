@@ -261,10 +261,15 @@ class Tab {
     }, true);
     this.keepTextareaEmpty();
     const view = this.host.querySelector<HTMLElement>(".composition-view");
-    if (!view) return;
+    const screen = this.host.querySelector<HTMLElement>(".xterm-screen");
+    if (!view || !screen) return;
     new MutationObserver(() => {
       if (!view.classList.contains("active")) return;
-      const max = this.host.clientWidth - view.offsetWidth;
+      // Clamp to .xterm-screen, not the host: the screen is cols * cell width, narrower
+      // than the host by the scrollbar gutter plus a fraction of a cell, and it clips
+      // (overflow: clip) — clamping to the host left the preview's tail cut off.
+      // Fractional rect widths: offsetWidth rounds and can still clip part of a glyph.
+      const max = screen.getBoundingClientRect().width - view.getBoundingClientRect().width;
       const left = parseFloat(view.style.left) || 0;
       if (left > max) view.style.left = `${Math.max(0, max)}px`;
     }).observe(view, { attributes: true, attributeFilter: ["style", "class"], childList: true, characterData: true, subtree: true });
